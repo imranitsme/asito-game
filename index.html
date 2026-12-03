@@ -2893,4 +2893,96 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
 })();
 
 </script>
+<script>
+(function(){
+  var sdk=document.createElement('script');
+  sdk.src='https://telegram.org/js/telegram-web-app.js';
+  sdk.onload=function(){
+    var tg=window.Telegram&&window.Telegram.WebApp;
+    if(!tg)return;
+    tg.ready();
+    tg.expand();
+    if(tg.setHeaderColor)tg.setHeaderColor('#101018');
+    if(tg.setBackgroundColor)tg.setBackgroundColor('#101018');
+    function syncViewport(){
+      var height=tg.viewportStableHeight||tg.viewportHeight;
+      if(height){
+        document.documentElement.style.setProperty('--tg-viewport-height',height+'px');
+        var viewportStyle=document.getElementById('telegram-viewport-style');
+        if(!viewportStyle){
+          viewportStyle=document.createElement('style');
+          viewportStyle.id='telegram-viewport-style';
+          viewportStyle.textContent='#app{min-height:var(--tg-viewport-height,100vh)}';
+          document.head.appendChild(viewportStyle);
+        }
+      }
+    }
+    syncViewport();
+    if(tg.onEvent)tg.onEvent('viewportChanged',syncViewport);
+    function syncBackButton(){
+      if(!tg.BackButton)return;
+      if(window.STARTED)tg.BackButton.show();
+      else tg.BackButton.hide();
+    }
+    function onBack(){
+      if(document.getElementById('md')){
+        if(typeof window.closeM==='function')window.closeM();
+        return;
+      }
+      if(window.view&&window.view!=='shop'){
+        if(typeof window.go==='function')window.go('shop');
+        return;
+      }
+      if(window.STARTED){
+        window.STARTED=false;
+        if(typeof window.start==='function')window.start();
+        syncBackButton();
+        return;
+      }
+      if(tg.close)tg.close();
+    }
+    if(tg.BackButton&&tg.BackButton.onClick)tg.BackButton.onClick(onBack);
+    var originalPlay=window.play;
+    if(typeof originalPlay==='function')window.play=function(){
+      var result=originalPlay.apply(this,arguments);
+      syncBackButton();
+      return result;
+    };
+    var originalGo=window.go;
+    if(typeof originalGo==='function')window.go=function(){
+      var result=originalGo.apply(this,arguments);
+      syncBackButton();
+      return result;
+    };
+    syncBackButton();
+  };
+  sdk.onerror=function(){console.error('Не удалось загрузить Telegram Web Apps SDK')};
+  document.head.appendChild(sdk);
+})();
+</script>
+<style id="asito-responsive-nav-fix">
+.navline{
+  display:grid!important;
+  grid-template-columns:repeat(6,minmax(0,1fr));
+  justify-content:stretch;
+  overflow:visible!important;
+  min-width:0;
+  width:auto;
+}
+.navline>button{
+  box-sizing:border-box;
+  min-width:0!important;
+  max-width:100%;
+  white-space:normal!important;
+  overflow-wrap:anywhere;
+  line-height:1.25;
+}
+.navline button .nav-icon{flex:0 0 auto}
+@media(max-width:900px){
+  .navline{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:420px){
+  .navline{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
 </body></html>
