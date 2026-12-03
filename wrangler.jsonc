@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "asito-online",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": true,
+  "vars": {
+    "SUPPORT_USERNAME": "asitogame_bot"
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "asito-online",
+      "database_id": "92e1b03a-81e5-46ce-84c7-bc5813321089",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
