@@ -2,6 +2,7 @@
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Асито — игра</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
@@ -203,7 +204,7 @@ button:focus-visible{outline:3px solid color-mix(in srgb,var(--acc) 50%,transpar
 .navline button{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-width:144px;padding:11px 17px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--mut);font-weight:700;box-shadow:0 4px 12px #241c4007}
 .navline button .nav-icon{font-size:16px;line-height:1}
 .navline button.active{color:#fff;background:linear-gradient(135deg,#8061fb,#5d42e6);border-color:transparent;box-shadow:0 8px 20px #704ff53d}
-.navline button.auction-cta:not(.active){color:#6843c5;background:linear-gradient(135deg,#f2edff,#fff);border-color:#ded4ff}
+.navline button.auction-cta:not(.active){color:#6843c5!important;background:linear-gradient(135deg,#f2edff,#fff)!important;border-color:#ded4ff!important;box-shadow:0 4px 12px #241c4007!important}
 #bar{margin:8px 0 14px}
 .bar-v2{display:grid;grid-template-columns:minmax(190px,1.25fr) minmax(200px,1.5fr) repeat(2,minmax(100px,.65fr));align-items:center;gap:12px;padding:13px 16px;border:1px solid var(--line);border-radius:19px;background:var(--card);box-shadow:0 7px 24px #261a4808}
 .wallet-v2{display:flex;align-items:center;gap:11px;min-width:0}
@@ -402,7 +403,7 @@ body::before{opacity:.2;background-image:radial-gradient(#aaa0d41c .7px,transpar
 .navline{padding:12px clamp(12px,2vw,28px) 4px}
 .navline button{background:#191826;border-color:#302b40;color:#aaa4bb;box-shadow:0 4px 12px #0002}
 .navline button.active{background:linear-gradient(135deg,#8d6aff,#6548dd);color:white}
-.navline button.auction-cta:not(.active){background:#241f32;color:#c0afff;border-color:#42375d}
+.navline button.auction-cta:not(.active){background:#241f32!important;color:#c0afff!important;border-color:#42375d!important;box-shadow:0 4px 12px #0002!important}
 #bar{margin:8px clamp(12px,2vw,28px) 14px}
 .bar-v2{background:#191826;border-color:#302b40;box-shadow:0 7px 24px #0002}
 .wallet-icon{background:#28223b;color:#b9a5ff}
@@ -2384,7 +2385,7 @@ ASITO_FINAL_STYLE.textContent+=".menu-phone-item{pointer-events:auto}.sheet{posi
 "#app>.asito-top-clip{display:grid;grid-template-rows:1fr;overflow:hidden;opacity:1;transform:translateY(0);transition:grid-template-rows .42s cubic-bezier(.2,.75,.2,1),opacity .28s ease,transform .42s ease;margin:0}"+
 "#app.asito-top-collapsed>.asito-top-clip{grid-template-rows:0fr;opacity:0;transform:translateY(-14px);pointer-events:none}"+
 ".asito-top-stack{min-height:0;overflow:hidden}.asito-top-toggle-wrap{position:sticky;top:5px;z-index:85;display:flex;justify-content:center;height:19px;margin:-12px 0 -7px;pointer-events:none}.asito-top-toggle{pointer-events:auto;display:grid;place-items:center;width:48px;height:22px;padding:0;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--acc);box-shadow:0 5px 16px #0005;cursor:pointer;transition:background .2s,color .2s,transform .3s,border-color .2s}.asito-top-toggle:hover{border-color:var(--acc);background:var(--card)}.asito-top-toggle-icon{display:inline-block;font-size:18px;font-weight:900;line-height:1;transition:transform .36s cubic-bezier(.2,.75,.2,1)}#app.asito-top-collapsed .asito-top-toggle-icon{transform:rotate(180deg)}.asito-top-toggle:focus-visible{outline:2px solid var(--acc);outline-offset:3px}"+
-"button.primary,.navline button.active,.navline button.auction-cta:not(.active),.cb .chb,.cb .sell-quick,.chat-filter-chip.active,.phone-detail-actions button.primary,.store-phone-footer-actions button.primary,.menu-action.primary{background:var(--acc)!important;border-color:var(--acc)!important;color:var(--onacc,#fff)!important;box-shadow:0 8px 20px #0004!important}"+
+"button.primary,.navline button.active,.cb .chb,.cb .sell-quick,.chat-filter-chip.active,.phone-detail-actions button.primary,.store-phone-footer-actions button.primary,.menu-action.primary{background:var(--acc)!important;border-color:var(--acc)!important;color:var(--onacc,#fff)!important;box-shadow:0 8px 20px #0004!important}"+
 ".profile-sound-toggle input,.profile-sound-range input{accent-color:var(--acc)}.profile-sound-range output{color:var(--acc)}"+
 "@media(prefers-reduced-motion:reduce){#app>.asito-top-clip,.asito-top-toggle-icon{transition-duration:.01ms!important}}";
 var ASITO_BASE_HEAD_WITH_COLLAPSE=head;
@@ -2895,9 +2896,7 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
 </script>
 <script>
 (function(){
-  var sdk=document.createElement('script');
-  sdk.src='https://telegram.org/js/telegram-web-app.js';
-  sdk.onload=function(){
+  function initializeTelegram(){
     var tg=window.Telegram&&window.Telegram.WebApp;
     if(!tg)return;
     tg.ready();
@@ -2955,9 +2954,16 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
       return result;
     };
     syncBackButton();
-  };
-  sdk.onerror=function(){console.error('Не удалось загрузить Telegram Web Apps SDK')};
-  document.head.appendChild(sdk);
+  }
+  if(window.Telegram&&window.Telegram.WebApp){
+    initializeTelegram();
+  }else{
+    var sdk=document.createElement('script');
+    sdk.src='https://telegram.org/js/telegram-web-app.js';
+    sdk.onload=initializeTelegram;
+    sdk.onerror=function(){console.error('Не удалось загрузить Telegram Web Apps SDK')};
+    document.head.appendChild(sdk);
+  }
 })();
 </script>
 <style id="asito-responsive-nav-fix">
@@ -2999,7 +3005,8 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
 
   function onlineRequest(path,body){
     var tg=onlineState.telegram;
-    if(!tg||!tg.initData)return Promise.reject(new Error("Открой игру из Telegram, чтобы войти в онлайн-раздел."));
+    if(!tg)return Promise.reject(new Error("Не удалось загрузить Telegram Web Apps. Проверь интернет и открой игру заново."));
+    if(!tg.initData)return Promise.reject(new Error("Telegram не передал данные входа. Открой игру кнопкой «🎮 Играть» в чате с ботом."));
     var options={method:body?"POST":"GET",headers:{Authorization:"tma "+tg.initData}};
     if(body){options.headers["Content-Type"]="application/json";options.body=JSON.stringify(body)}
     return fetch(apiBase+"/api/"+path,options).then(function(response){

@@ -271,7 +271,7 @@ async function handleApi(request, env, url) {
 
   if (!env.BOT_TOKEN) return error("Сервер Telegram ещё не настроен.", 503);
   const user = await authenticatedUser(request, env);
-  if (!user) return error("Открой игру через Telegram, чтобы войти в онлайн-разделы.", 401);
+  if (!user) return error("Не удалось подтвердить вход через Telegram. Закрой мини-приложение и открой его заново кнопкой «Играть» из чата.", 401);
   await upsertPlayer(env, user, 0);
 
   if (url.pathname === "/api/profile" && request.method === "GET") {
@@ -309,23 +309,100 @@ async function handleApi(request, env, url) {
 async function sendStartMessage(update, env, origin) {
   const message = update.message;
   if (!message?.from || message.chat?.type !== "private") return;
-  const firstName = typeof message.from.first_name === "string"
-    ? message.from.first_name.slice(0, 64)
+  await sendWelcomeMessage(message.chat.id, message.from, env, origin);
+}
+
+function userFromTelegram(from) {
+  return {
+    id: String(from.id),
+    username: typeof from.username === "string" ? from.username.slice(0, 64) : null,
+    firstName: typeof from.first_name === "string" ? from.first_name.slice(0, 128) : "Игрок"
+  };
+}
+
+async function sendWelcomeMessage(chatId, from, env, origin) {
+  const firstName = typeof from.first_name === "string"
+    ? from.first_name.replace(/[\r\n]+/g, " ").slice(0, 64)
     : "игрок";
   const app = new URL("/", origin).toString();
-  const text = `Привет, ${firstName}! 👋\n\nДобро пожаловать в «Асито» — игру-симулятор магазина телефонов.\n\nВажно: игровые деньги, телефоны и рейтинг виртуальные. Это развлекательная игра, они не имеют реальной стоимости и не обмениваются на деньги. Платные предметы — только косметические украшения профиля.`;
-
+  const text = `Привет, ${firstName}! 👋\n\n✨ Добро пожаловать в «Асито» — здесь ты построишь свой телефонный бизнес! Ищи выгодные модели, чини и продавай технику, участвуй в аукционах и поднимайся в рейтинге. 📱🔧🏆\n\n🎮 Играй в своём темпе и развивай магазин шаг за шагом.\n\nℹ️ Игровые деньги, телефоны и рейтинг виртуальные: у них нет реальной стоимости, их нельзя обменять на деньги. Покупки за Telegram Stars — только косметические украшения профиля.`;
   await telegramApi(env, "sendMessage", {
-    chat_id: message.chat.id,
+    chat_id: chatId,
     text,
     reply_markup: {
       inline_keyboard: [
         [{ text: "🎮 Играть", web_app: { url: app } }],
         [
-          { text: "⭐ Магазин", web_app: { url: `${app}?screen=shop` } },
-          { text: "👤 Профиль", web_app: { url: `${app}?screen=profile` } }
+          { text: "⭐ Магазин", callback_data: "asito:shop" },
+          { text: "👤 Профиль", callback_data: "asito:profile" }
         ],
-        [{ text: "🏆 Рейтинг", web_app: { url: `${app}?screen=leaderboard` } }]
+        [{ text: "🏆 Рейтинг", callback_data: "asito:leaderboard" }]
+      ]
+    }
+  });
+}
+
+async function handleMenuCallback(query, env, origin) {
+  if (!query.id) return;
+  await telegramApi(env, "answerCallbackQuery", { callback_query_id: query.id });
+
+  const chat = query.message?.chat;
+  const from = query.from;
+  if (chat?.type !== "private" || !from || !Number.isSafeInteger(from.id)) return;
+
+  if (query.data === "asito:menu") {
+    await sendWelcomeMessage(chat.id, from, env, origin);
+    return;
+  }
+
+  const section = {
+    "asito:shop": "shop",
+    "asito:profile": "profile",
+    "asito:leaderboard": "leaderboard"
+  }[query.data];
+  if (!section) return;
+
+  const app = new URL(`/?screen=${section}`, origin).toString();
+  let text;
+  if (section === "shop") {
+    text = `⭐ Магазин «Асито»\n\n${Object.values(PRODUCTS)
+      .map((product) => `${product.emoji} ${product.title} — ${product.stars} ⭐\n${product.description}`)
+      .join("\n\n")}\n\nПокупки — только для оформления профиля.`;
+  } else {
+    const user = userFromTelegram(from);
+    await upsertPlayer(env, user, 0);
+
+    if (section === "profile") {
+      const data = await profile(env, user);
+      const cosmetics = data.entitlements
+        .map((item) => {
+          const product = PRODUCTS[item.product_id];
+          return product ? `${product.emoji} ${product.title} ×${item.quantity}` : null;
+        })
+        .filter(Boolean);
+      text = `👤 Профиль в «Асито»\n\nИгрок: ${data.firstName || "Игрок"}\nЗвание: ${data.title}\nУровень: ${data.level}\nОпыт: ${data.xp} XP\nМесто в рейтинге: ${data.rank} из ${data.players}\n\nУкрашения: ${cosmetics.length ? cosmetics.join(", ") : "пока нет"}`;
+    } else {
+      const data = await leaderboard(env, user);
+      const entries = data.entries.slice(0, 10).map((player, index) => {
+        const name = player.username ? `@${player.username}` : (player.firstName || "Игрок");
+        return `${index + 1}. ${String(name).replace(/[\r\n]+/g, " ").slice(0, 64)} — ур. ${player.level}, ${player.xp} XP`;
+      });
+      text = `🏆 Рейтинг «Асито»\n\n${entries.length ? entries.join("\n") : "Пока нет игроков в рейтинге."}\n\nТы: место ${data.rank} из ${data.players} · ${data.me.xp} XP`;
+    }
+  }
+
+  const buttonText = {
+    shop: "🛍 Открыть магазин в игре",
+    profile: "👤 Открыть профиль в игре",
+    leaderboard: "🏆 Открыть рейтинг в игре"
+  }[section];
+  await telegramApi(env, "sendMessage", {
+    chat_id: chat.id,
+    text,
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: buttonText, web_app: { url: app } }],
+        [{ text: "↩️ Главное меню", callback_data: "asito:menu" }]
       ]
     }
   });
@@ -416,6 +493,8 @@ async function handleWebhook(request, env, url) {
     await handlePreCheckout(update.pre_checkout_query, env);
   } else if (update.message?.successful_payment) {
     await handleSuccessfulPayment(update.message, env);
+  } else if (update.callback_query) {
+    await handleMenuCallback(update.callback_query, env, url.origin);
   } else if (update.message?.text) {
     const command = update.message.text.split(/\s+/, 1)[0].split("@")[0];
     if (command === "/start") {
@@ -435,7 +514,7 @@ async function setupWebhook(request, env, url) {
   await telegramApi(env, "setWebhook", {
     url: new URL("/telegram/webhook", url.origin).toString(),
     secret_token: env.TELEGRAM_WEBHOOK_SECRET,
-    allowed_updates: ["message", "pre_checkout_query"]
+    allowed_updates: ["message", "callback_query", "pre_checkout_query"]
   });
   return json({ ok: true, message: "Webhook is configured." });
 }
