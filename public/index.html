@@ -1328,16 +1328,12 @@ function cloudInit(){if(!window.claude||!window.claude.use)return;
  Promise.all([claude.use("db"),claude.use("user")]).then(function(r){var db=r[0],user=r[1];if(!db||!user)return null;
   return user.id().then(function(id){if(!id)return null;CLOUD.ref=db.collection("data/users/"+id).doc("save");return CLOUD.ref.get()})}).then(function(snap){
   if(!CLOUD.ref)return;CLOUD.state="on";cloudApply(snap)}).catch(function(){CLOUD.state="off"})}
-function saveHtml(){var st=CLOUD.state=="on"?'☁ Облачное сохранение включено: прогресс синхронизируется между вашими устройствами (телефон и ноутбук), если открыть игру в том же аккаунте.'+(CLOUD.last?' Последнее сохранение: '+new Date(CLOUD.last).toLocaleTimeString().slice(0,5)+'.':''):'Прогресс сохраняется в этом браузере. Чтобы перенести его на другое устройство, используйте экспорт и импорт.';
- return '<p class="mut">'+st+'</p><div class="row" style="margin:0 0 16px"><button class="sec" onclick="exportSave()">Экспорт</button><button class="sec" onclick="importSave()">Импорт</button></div>'}
-function exportSave(){var code=btoa(unescape(encodeURIComponent(JSON.stringify(S))));
- modal('<div class="chh"><b style="font-size:18px;flex:1">Экспорт сохранения</b><button class="sec" onclick="closeM()">✕</button></div><p class="mut">Скопируйте код и вставьте его на другом устройстве: Профиль → Импорт.</p><textarea id="sv" readonly style="height:130px">'+code+'</textarea><div class="row"><button onclick="copySave()">Копировать</button></div>')}
-function copySave(){var t=document.getElementById("sv");if(!t)return;t.select();var ok=false;try{ok=document.execCommand("copy")}catch(e){}
- if(!ok&&navigator.clipboard)navigator.clipboard.writeText(t.value).then(function(){toast("Скопировано")},function(){});else toast(ok?"Скопировано":"Выделите код и скопируйте вручную","#d97706")}
+function saveHtml(){var st=CLOUD.state=="on"?'☁ Облачное сохранение включено: прогресс синхронизируется между вашими устройствами (телефон и ноутбук), если открыть игру в том же аккаунте.'+(CLOUD.last?' Последнее сохранение: '+new Date(CLOUD.last).toLocaleTimeString().slice(0,5)+'.':''):'Прогресс сохраняется в этом браузере. Можно загрузить ранее сохранённое через импорт.';
+ return '<p class="mut">'+st+'</p><div class="row" style="margin:0 0 16px"><button class="sec" onclick="importSave()">Импорт</button></div>'}
 function importSave(){modal('<div class="chh"><b style="font-size:18px;flex:1">Импорт сохранения</b><button class="sec" onclick="closeM()">✕</button></div><p class="mut">Вставьте код сохранения. Текущий прогресс на этом устройстве будет заменён.</p><textarea id="sv" style="height:130px" placeholder="Код сохранения…"></textarea><div class="row"><button onclick="doImport()">Загрузить</button></div>')}
 function doImport(){var t=document.getElementById("sv"),o;try{o=JSON.parse(decodeURIComponent(escape(atob(t.value.trim()))));if(!o||!o.inv||typeof o.money!="number")throw 0}catch(e){return toast("Код не подходит","var(--bad)")}
  S=o;norm();save();applyTheme();view="shop";closeM();toast("Сохранение загружено")}
-function newsHtml(){return '<h4>Что нового</h4><div class="mut">Обновление от 9 октября</div><ul style="margin:6px 0 16px;padding-left:18px;font-size:13px;line-height:1.55">'+["У всех 69 телефонов теперь свои картинки", "Профили продавцов: их товары и отзывы, свой отзыв можно оставить и изменить", "В профиле появились «Отзывы о вас», их качество зависит от рейтинга", "У ботов разные характеры: добряк, торгаш, упрямый, душный, грубиян", "Боты идут навстречу в торге; есть кнопка «Я подумаю»", "Приветствие в чате в два сообщения, по названию телефона видно его карточку", "Колесо починки крутится плавно, при неудаче телефон ломается", "История продаж и покупок, облачное сохранение и экспорт/импорт", "Комиссия растёт с уровнем от 3% до 10%"].map(function(t){return '<li>'+t+'</li>'}).join('')+'</ul>'}
+function newsHtml(){return '<h4>Что нового</h4><div class="mut">Обновление от 9 октября</div><ul style="margin:6px 0 16px;padding-left:18px;font-size:13px;line-height:1.55">'+["У всех 69 телефонов теперь свои картинки", "Профили продавцов: их товары и отзывы, свой отзыв можно оставить и изменить", "В профиле появились «Отзывы о вас», их качество зависит от рейтинга", "У ботов разные характеры: добряк, торгаш, упрямый, душный, грубиян", "Боты идут навстречу в торге; есть кнопка «Я подумаю»", "Приветствие в чате в два сообщения, по названию телефона видно его карточку", "Колесо починки крутится плавно, при неудаче телефон ломается", "История продаж и покупок, облачное сохранение и импорт сохранения", "Комиссия растёт с уровнем от 3% до 10%"].map(function(t){return '<li>'+t+'</li>'}).join('')+'</ul>'}
 function setAv(i){S.av=i;save();render()}
 function setTheme(k){S.theme=k;save();applyTheme();render()}
 var S,view="shop",shop=[],base={},hist={},sortKey="new",brand="all",seq=0,oid=0,ev=null,OFF=[];
@@ -3002,6 +2998,7 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
   var previousSave=window.save;
   var syncTimer=0;
   var lastSentXp=-1;
+  var lastSentMoney=-1;
 
   function onlineRequest(path,body){
     var tg=onlineState.telegram;
@@ -3020,7 +3017,7 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
   }
 
   function onlineName(player){
-    return player.username?"@"+player.username:(player.firstName||"Игрок");
+    return player.firstName||"Игрок";
   }
 
   function onlineMessage(message){
@@ -3066,9 +3063,11 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
       return Promise.resolve(null);
     }
     var xp=Math.max(0,Math.floor(Number(window.S.xp)||0));
-    if(xp===lastSentXp)return Promise.resolve(profile);
-    return onlineRequest("sync",{xp:xp}).then(function(updated){
+    var money=Math.max(0,Math.floor(Number(window.S.money)||0));
+    if(xp===lastSentXp&&money===lastSentMoney)return Promise.resolve(profile);
+    return onlineRequest("sync",{xp:xp,money:money}).then(function(updated){
       lastSentXp=xp;
+      lastSentMoney=money;
       onlineState.profile=updated;
       onlineState.error="";
       try{localStorage.setItem(ownerKey,updated.id)}catch(_){}
@@ -3100,9 +3099,10 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
     }).join("");
     return '<section id="asito-online-profile-card" class="asito-online-card '+frame+'"><h3>👤 Профиль игрока'+(supporter?' ⭐':'')+'</h3>'+
       '<p><b>'+esc(onlineName(player))+'</b> · '+esc(player.title)+'</p>'+
+      '<p>💰 Игровой баланс: <b>'+rub(Number(player.money)||0)+'</b></p>'+
       '<div class="asito-online-stats"><span>Уровень<br><b>'+player.level+'</b></span><span>Опыт<br><b>'+player.xp+' XP</b></span><span>Место<br><b>#'+player.rank+' из '+player.players+'</b></span></div>'+
       (items?'<h4>Косметика</h4>'+items:'<p class="mut">Косметических предметов пока нет.</p>')+
-      '<p class="mut">Рейтинг считается по опыту игры. Пока сервер принимает сохранённый игрой опыт, он не защищён от читов.</p>'+
+      '<p class="mut">Рейтинг считается по игровому балансу. Баланс и опыт синхронизируются из сохранения и пока не защищены от читов.</p>'+
       (onlineState.error?onlineMessage(onlineState.error):"")+
       '<button type="button" class="sec" onclick="go(\'onlineLeaderboard\')">🏆 Открыть рейтинг</button></section>';
   }
@@ -3117,14 +3117,13 @@ const ASITO_EN_TEMPLATES={"Можно ли спустить цену на это
     var header=head("Рейтинг игроков");
     onlineRequest("leaderboard").then(function(data){
       if(window.view!=="onlineLeaderboard")return;
-      onlineState.profile=data.me;
       var rows=data.entries.map(function(player,index){
-        var me=player.id===data.me.id;
-        return '<div class="hi '+(me?"asito-online-me":"")+'><b class="asito-online-rank">'+(index+1)+'</b><div class="grow"><div class="nm">'+esc(onlineName(player))+'</div><div class="ch">'+esc(player.title)+' · уровень '+player.level+'</div></div><b>'+player.xp+' XP</b></div>';
+        var me=Boolean(player.isMe);
+        return '<div class="hi '+(me?"asito-online-me":"")+'><b class="asito-online-rank">'+(index+1)+'</b><div class="grow"><div class="nm">'+esc(onlineName(player))+'</div><div class="ch">'+esc(player.title)+' · уровень '+player.level+'</div></div><b>'+rub(Number(player.money)||0)+'</b></div>';
       }).join("");
-      var more=data.rank>20?'<div class="hi asito-online-me"><b class="asito-online-rank">#'+data.rank+'</b><div class="grow"><div class="nm">'+esc(onlineName(data.me))+' — вы</div></div><b>'+data.me.xp+' XP</b></div>':"";
-      var content='<div class="asito-online-card"><h2>🏆 Таблица лидеров</h2><p class="mut">Ваше место: <b>#'+data.rank+'</b> из '+data.players+'. Рейтинг по опыту.</p>'+
-        onlineMessage("Внимание: опыт синхронизируется из сохранения игры и пока не защищён от читов.")+
+      var more=data.rank>20?'<div class="hi asito-online-me"><b class="asito-online-rank">#'+data.rank+'</b><div class="grow"><div class="nm">'+esc(onlineName(data.me))+' — вы</div></div><b>'+rub(Number(data.me.money)||0)+'</b></div>':"";
+      var content='<div class="asito-online-card"><h2>🏆 Таблица лидеров</h2><p class="mut">Ваше место: <b>#'+data.rank+'</b> из '+data.players+'. Рейтинг по игровому балансу.</p>'+
+        onlineMessage("Баланс синхронизируется из сохранения игры и пока не защищён от читов.")+
         (rows||onlineMessage("Вы первый игрок! Пригласи друзей, чтобы заполнить таблицу."))+more+'</div>';
       var container=document.getElementById("asito-online-content");
       if(container)container.innerHTML=content;

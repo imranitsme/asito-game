@@ -5,11 +5,12 @@ import worker, { verifyTelegramInitData } from "./worker.mjs";
 
 const BOT_TOKEN = "test-token-for-unit-tests";
 
-function signedInitData(user, authDate) {
+function signedInitData(user, authDate, additional = {}) {
   const values = {
     auth_date: String(authDate),
     query_id: "AAEAAExample",
-    user: JSON.stringify(user)
+    user: JSON.stringify(user),
+    ...additional
   };
   const check = Object.keys(values).sort().map((key) => `${key}=${values[key]}`).join("\n");
   const secret = createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
@@ -19,7 +20,16 @@ function signedInitData(user, authDate) {
 
 test("accepts Telegram initData with a valid signature", async () => {
   const now = 1_800_000_000_000;
-  const initData = signedInitData({ id: 12345, first_name: "Player", username: "player" }, now / 1000);
+  const initData = signedInitData(
+    { id: 12345, first_name: "Player", username: "player" },
+    now / 1000,
+    {
+      chat_instance: "123456789",
+      chat_type: "private",
+      signature: "telegram-third-party-signature",
+      start_param: "open"
+    }
+  );
   const user = await verifyTelegramInitData(initData, BOT_TOKEN, now);
   assert.deepEqual(user, { id: "12345", firstName: "Player", username: "player" });
 });
@@ -60,6 +70,110 @@ test("does not accept API requests without configured Telegram authentication", 
   assert.equal(response.status, 503);
 });
 
+test("ranks API leaderboard by balance without exposing Telegram usernames or IDs", async () => {
+  const me = {
+    firstName: "Player",
+    money: 250000,
+    xp: 240,
+    level: 3,
+    title: "Барыга"
+  };
+  const entry = { ...me, isMe: 1 };
+  let leaderboardQuery = "";
+  const db = {
+    prepare(sql) {
+      if (sql.includes("ORDER BY money DESC")) leaderboardQuery = sql;
+      return {
+        bind() { return this; },
+        async run() { return {}; },
+        async first() {
+          if (sql.includes("AS rank")) return { rank: 1 };
+          if (sql.includes("COUNT(*) AS count")) return { count: 1 };
+          if (sql.includes("FROM players WHERE telegram_id = ?")) return me;
+          return null;
+        },
+        async all() {
+          return { results: [entry] };
+        }
+      };
+    }
+  };
+  const authDate = Math.floor(Date.now() / 1000);
+  const initData = signedInitData(
+    { id: 12345, first_name: "Player", username: "private_username" },
+    authDate,
+    { signature: "telegram-third-party-signature" }
+  );
+  const response = await worker.fetch(new Request("https://asito.example/api/leaderboard", {
+    headers: { authorization: `tma ${initData}` }
+  }), {
+    BOT_TOKEN,
+    DB: db
+  });
+
+  assert.equal(response.status, 200);
+  assert.match(leaderboardQuery, /ORDER BY money DESC/);
+  const data = await response.json();
+  assert.deepEqual(data.entries, [entry]);
+  assert.equal("id" in data.entries[0], false);
+  assert.equal("username" in data.entries[0], false);
+  assert.equal("id" in data.me, false);
+  assert.equal("username" in data.me, false);
+});
+
+test("syncs the validated game balance to the authenticated player", async () => {
+  const player = {
+    telegram_id: "12345",
+    first_name: "Player",
+    money: 72500,
+    xp: 240,
+    level: 3,
+    title: "Барыга"
+  };
+  let upsertValues;
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...values) {
+          if (sql.includes("INSERT INTO players")) upsertValues = values;
+          return this;
+        },
+        async run() { return {}; },
+        async first() {
+          if (sql.includes("AS rank")) return { rank: 1 };
+          if (sql.includes("COUNT(*) AS count")) return { count: 1 };
+          if (sql.includes("FROM players WHERE telegram_id = ?")) return player;
+          return null;
+        },
+        async all() {
+          return { results: [] };
+        }
+      };
+    }
+  };
+  const initData = signedInitData(
+    { id: 12345, first_name: "Player" },
+    Math.floor(Date.now() / 1000),
+    { signature: "telegram-third-party-signature" }
+  );
+  const response = await worker.fetch(new Request("https://asito.example/api/sync", {
+    method: "POST",
+    headers: {
+      authorization: `tma ${initData}`,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({ xp: 240, money: 72500 })
+  }), {
+    BOT_TOKEN,
+    DB: db
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(upsertValues[3], 72500);
+  assert.equal(upsertValues[7], 72500);
+  assert.equal((await response.json()).money, 72500);
+});
+
 test("rejects Telegram webhook updates without the webhook secret", async () => {
   const response = await worker.fetch(
     new Request("https://asito.example/telegram/webhook", { method: "POST", body: "{}" }),
@@ -69,9 +183,9 @@ test("rejects Telegram webhook updates without the webhook secret", async () => 
 });
 
 test("sends a lively welcome with a Mini App button and Telegram section buttons for /start", async (t) => {
-  let telegramRequest;
+  const telegramRequests = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    telegramRequest = { url, body: JSON.parse(options.body) };
+    telegramRequests.push({ url, body: JSON.parse(options.body) });
     return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
   });
 
@@ -94,10 +208,22 @@ test("sends a lively welcome with a Mini App button and Telegram section buttons
   });
 
   assert.equal(response.status, 200);
-  assert.match(telegramRequest.url, /sendMessage$/);
-  assert.match(telegramRequest.body.text, /построишь свой телефонный бизнес/);
-  assert.match(telegramRequest.body.text, /игровые деньги.*виртуальные/is);
-  const buttons = telegramRequest.body.reply_markup.inline_keyboard.flat();
+  assert.deepEqual(telegramRequests.map(({ url }) => url.split("/").pop()), [
+    "setChatMenuButton",
+    "sendMessage"
+  ]);
+  assert.deepEqual(telegramRequests[0].body, {
+    chat_id: 987,
+    menu_button: {
+      type: "web_app",
+      text: "Играть",
+      web_app: { url: "https://asito.example/" }
+    }
+  });
+  const message = telegramRequests[1].body;
+  assert.match(message.text, /построишь свой телефонный бизнес/);
+  assert.match(message.text, /игровые деньги.*виртуальные/is);
+  const buttons = message.reply_markup.inline_keyboard.flat();
   assert.deepEqual(buttons.map((button) => button.text), ["🎮 Играть", "⭐ Магазин", "👤 Профиль", "🏆 Рейтинг"]);
   assert.equal(buttons[0].web_app.url, "https://asito.example/");
   assert.deepEqual(buttons.slice(1).map((button) => button.callback_data), [
@@ -106,6 +232,40 @@ test("sends a lively welcome with a Mini App button and Telegram section buttons
     "asito:leaderboard"
   ]);
   assert.ok(buttons.slice(1).every((button) => !button.web_app));
+});
+
+test("sends the welcome message if updating the Telegram chat menu button fails", async (t) => {
+  const telegramMethods = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const method = url.split("/").pop();
+    telegramMethods.push(method);
+    if (method === "setChatMenuButton") {
+      return new Response(JSON.stringify({ ok: false, description: "Menu update failed" }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+  });
+  t.mock.method(console, "error", () => {});
+
+  const response = await worker.fetch(new Request("https://asito.example/telegram/webhook", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-telegram-bot-api-secret-token": "webhook-secret"
+    },
+    body: JSON.stringify({
+      message: {
+        chat: { id: 987, type: "private" },
+        from: { id: 12345, first_name: "Player" },
+        text: "/start"
+      }
+    })
+  }), {
+    BOT_TOKEN: "test-token",
+    TELEGRAM_WEBHOOK_SECRET: "webhook-secret"
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(telegramMethods, ["setChatMenuButton", "sendMessage"]);
 });
 
 test("shows shop details in Telegram with a separate game button", async (t) => {
@@ -156,6 +316,7 @@ test("shows a Telegram profile using the player's saved data", async (t) => {
     telegram_id: "12345",
     username: null,
     first_name: "Player",
+    money: 250000,
     xp: 240,
     level: 3,
     title: "Барыга"
@@ -199,9 +360,10 @@ test("shows a Telegram profile using the player's saved data", async (t) => {
 
   assert.equal(response.status, 200);
   const message = telegramRequests[1].body;
+  assert.match(message.text, /Баланс: 250\s000 ₽/);
   assert.match(message.text, /Уровень: 3/);
   assert.match(message.text, /Опыт: 240 XP/);
-  assert.match(message.text, /Место в рейтинге: 1 из 1/);
+  assert.match(message.text, /Место в рейтинге по балансу: 1 из 1/);
   assert.equal(message.reply_markup.inline_keyboard[0][0].web_app.url, "https://asito.example/?screen=profile");
 });
 
@@ -212,9 +374,8 @@ test("shows the leaderboard in Telegram with the player's rank", async (t) => {
     return new Response(JSON.stringify({ ok: true, result: true }));
   });
   const top = [{
-    id: "12345",
-    username: "player",
     firstName: "Player",
+    money: 250000,
     xp: 240,
     level: 3,
     title: "Барыга"
@@ -259,8 +420,9 @@ test("shows the leaderboard in Telegram with the player's rank", async (t) => {
 
   assert.equal(response.status, 200);
   const message = telegramRequests[1].body;
-  assert.match(message.text, /1\. @player — ур\. 3, 240 XP/);
-  assert.match(message.text, /Ты: место 1 из 1 · 240 XP/);
+  assert.match(message.text, /1\. Player — 250\s000 ₽ \(ур\. 3\)/);
+  assert.doesNotMatch(message.text, /@player/);
+  assert.match(message.text, /Ты: место 1 из 1 · баланс 250\s000 ₽/);
   assert.equal(message.reply_markup.inline_keyboard[0][0].web_app.url, "https://asito.example/?screen=leaderboard");
 });
 

@@ -76,8 +76,8 @@ export async function verifyTelegramInitData(initData, botToken, now = Date.now(
   if (!receivedHash || !/^[a-f0-9]{64}$/i.test(receivedHash)) return null;
 
   const entries = Array.from(params.entries())
-    .filter(([key]) => key !== "hash" && key !== "signature")
-    .sort(([left], [right]) => left.localeCompare(right));
+    .filter(([key]) => key !== "hash")
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   const dataCheckString = entries.map(([key, value]) => `${key}=${value}`).join("\n");
   const secretKey = await hmac(encoder.encode("WebAppData"), encoder.encode(botToken));
   const calculatedHash = toHex(await hmac(secretKey, encoder.encode(dataCheckString)));
@@ -142,14 +142,15 @@ async function authenticatedUser(request, env) {
   return verifyTelegramInitData(header.slice(4), env.BOT_TOKEN);
 }
 
-async function upsertPlayer(env, user, xp) {
+async function upsertPlayer(env, user, xp, money = null) {
   const level = levelForXp(xp);
   await env.DB.prepare(
-    `INSERT INTO players (telegram_id, username, first_name, xp, level, title)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO players (telegram_id, username, first_name, money, xp, level, title)
+     VALUES (?, ?, ?, COALESCE(?, 0), ?, ?, ?)
      ON CONFLICT (telegram_id) DO UPDATE SET
        username = excluded.username,
        first_name = excluded.first_name,
+       money = COALESCE(?, players.money),
        xp = MAX(players.xp, excluded.xp),
        level = MAX(players.level, excluded.level),
        title = CASE
@@ -157,31 +158,40 @@ async function upsertPlayer(env, user, xp) {
          ELSE players.title
        END,
        updated_at = CURRENT_TIMESTAMP`
-  ).bind(user.id, user.username, user.firstName, xp, level, titleForLevel(level)).run();
+  ).bind(
+    user.id,
+    user.username,
+    user.firstName,
+    money,
+    xp,
+    level,
+    titleForLevel(level),
+    money
+  ).run();
 }
 
 async function profile(env, user) {
   const player = await env.DB.prepare(
-    `SELECT telegram_id, username, first_name, xp, level, title
+    `SELECT telegram_id, first_name, money, xp, level, title
      FROM players WHERE telegram_id = ?`
   ).bind(user.id).first();
   if (!player) throw new Error("Player profile was not created");
 
   const rank = await env.DB.prepare(
     `SELECT COUNT(*) + 1 AS rank FROM players
-     WHERE xp > ? OR (xp = ? AND (
+     WHERE money > ? OR (money = ? AND (
        created_at < (SELECT created_at FROM players WHERE telegram_id = ?)
        OR (created_at = (SELECT created_at FROM players WHERE telegram_id = ?) AND telegram_id < ?)
      ))`
-  ).bind(player.xp, player.xp, user.id, user.id, user.id).first();
+  ).bind(player.money, player.money, user.id, user.id, user.id).first();
   const entitlements = await env.DB.prepare(
     "SELECT product_id, quantity FROM entitlements WHERE telegram_id = ? ORDER BY product_id"
   ).bind(user.id).all();
 
   return {
     id: player.telegram_id,
-    username: player.username,
     firstName: player.first_name,
+    money: player.money,
     xp: player.xp,
     level: player.level,
     title: player.title,
@@ -193,24 +203,25 @@ async function profile(env, user) {
 
 async function leaderboard(env, user) {
   const top = await env.DB.prepare(
-    `SELECT telegram_id AS id, username, first_name AS firstName, xp, level, title
+    `SELECT first_name AS firstName, money, xp, level, title,
+       CASE WHEN telegram_id = ? THEN 1 ELSE 0 END AS isMe
      FROM players
-     ORDER BY xp DESC, created_at ASC, telegram_id ASC
+     ORDER BY money DESC, created_at ASC, telegram_id ASC
      LIMIT 20`
-  ).all();
+  ).bind(user.id).all();
   const me = await env.DB.prepare(
-    `SELECT telegram_id AS id, username, first_name AS firstName, xp, level, title
+    `SELECT first_name AS firstName, money, xp, level, title
      FROM players WHERE telegram_id = ?`
   ).bind(user.id).first();
   if (!me) throw new Error("Player profile was not created");
 
   const rank = await env.DB.prepare(
     `SELECT COUNT(*) + 1 AS rank FROM players
-     WHERE xp > ? OR (xp = ? AND (
+     WHERE money > ? OR (money = ? AND (
        created_at < (SELECT created_at FROM players WHERE telegram_id = ?)
        OR (created_at = (SELECT created_at FROM players WHERE telegram_id = ?) AND telegram_id < ?)
      ))`
-  ).bind(me.xp, me.xp, user.id, user.id, user.id).first();
+  ).bind(me.money, me.money, user.id, user.id, user.id).first();
 
   return {
     entries: top.results,
@@ -293,7 +304,11 @@ async function handleApi(request, env, url) {
     if (!body || !Number.isSafeInteger(body.xp) || body.xp < 0 || body.xp > 10000000) {
       return error("Некорректное количество опыта.");
     }
-    await upsertPlayer(env, user, body.xp);
+    if (body.money !== undefined
+      && (!Number.isSafeInteger(body.money) || body.money < 0 || body.money > 1000000000000)) {
+      return error("Некорректный игровой баланс.");
+    }
+    await upsertPlayer(env, user, body.xp, body.money ?? null);
     return json(await profile(env, user));
   }
   if (url.pathname === "/api/invoice" && request.method === "POST") {
@@ -326,6 +341,18 @@ async function sendWelcomeMessage(chatId, from, env, origin) {
     : "игрок";
   const app = new URL("/", origin).toString();
   const text = `Привет, ${firstName}! 👋\n\n✨ Добро пожаловать в «Асито» — здесь ты построишь свой телефонный бизнес! Ищи выгодные модели, чини и продавай технику, участвуй в аукционах и поднимайся в рейтинге. 📱🔧🏆\n\n🎮 Играй в своём темпе и развивай магазин шаг за шагом.\n\nℹ️ Игровые деньги, телефоны и рейтинг виртуальные: у них нет реальной стоимости, их нельзя обменять на деньги. Покупки за Telegram Stars — только косметические украшения профиля.`;
+  try {
+    await telegramApi(env, "setChatMenuButton", {
+      chat_id: chatId,
+      menu_button: {
+        type: "web_app",
+        text: "Играть",
+        web_app: { url: app }
+      }
+    });
+  } catch (cause) {
+    console.error("Could not update Telegram chat menu button", cause?.message || "unknown error");
+  }
   await telegramApi(env, "sendMessage", {
     chat_id: chatId,
     text,
@@ -380,14 +407,16 @@ async function handleMenuCallback(query, env, origin) {
           return product ? `${product.emoji} ${product.title} ×${item.quantity}` : null;
         })
         .filter(Boolean);
-      text = `👤 Профиль в «Асито»\n\nИгрок: ${data.firstName || "Игрок"}\nЗвание: ${data.title}\nУровень: ${data.level}\nОпыт: ${data.xp} XP\nМесто в рейтинге: ${data.rank} из ${data.players}\n\nУкрашения: ${cosmetics.length ? cosmetics.join(", ") : "пока нет"}`;
+      text = `👤 Профиль в «Асито»\n\nИгрок: ${data.firstName || "Игрок"}\nБаланс: ${Number(data.money || 0).toLocaleString("ru-RU")} ₽\nЗвание: ${data.title}\nУровень: ${data.level}\nОпыт: ${data.xp} XP\nМесто в рейтинге по балансу: ${data.rank} из ${data.players}\n\nУкрашения: ${cosmetics.length ? cosmetics.join(", ") : "пока нет"}`;
     } else {
       const data = await leaderboard(env, user);
       const entries = data.entries.slice(0, 10).map((player, index) => {
-        const name = player.username ? `@${player.username}` : (player.firstName || "Игрок");
-        return `${index + 1}. ${String(name).replace(/[\r\n]+/g, " ").slice(0, 64)} — ур. ${player.level}, ${player.xp} XP`;
+        const name = String(player.firstName || "Игрок").replace(/[\r\n]+/g, " ").slice(0, 64);
+        const money = Number(player.money || 0).toLocaleString("ru-RU");
+        return `${index + 1}. ${name} — ${money} ₽ (ур. ${player.level})`;
       });
-      text = `🏆 Рейтинг «Асито»\n\n${entries.length ? entries.join("\n") : "Пока нет игроков в рейтинге."}\n\nТы: место ${data.rank} из ${data.players} · ${data.me.xp} XP`;
+      const balance = Number(data.me.money || 0).toLocaleString("ru-RU");
+      text = `🏆 Рейтинг «Асито» по балансу\n\n${entries.length ? entries.join("\n") : "Пока нет игроков в рейтинге."}\n\nТы: место ${data.rank} из ${data.players} · баланс ${balance} ₽`;
     }
   }
 
