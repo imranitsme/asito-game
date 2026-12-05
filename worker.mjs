@@ -24,6 +24,10 @@ const PRODUCTS = Object.freeze({
 
 const encoder = new TextEncoder();
 const DAY_SECONDS = 24 * 60 * 60;
+const MARKET_BRANDS = Object.freeze([
+  "Афон", "Масунг", "Муавей", "Дугл", "Тони", "Ванплюс",
+  "Пиаоми", "Деалми", "Эльджи", "Моторала", "Бертю"
+]);
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -172,7 +176,7 @@ async function upsertPlayer(env, user, xp, money = null) {
 
 async function profile(env, user) {
   const player = await env.DB.prepare(
-    `SELECT telegram_id, first_name, money, xp, level, title
+    `SELECT telegram_id, first_name, money, xp, level, title, avatar_data, avatar_unlocked
      FROM players WHERE telegram_id = ?`
   ).bind(user.id).first();
   if (!player) throw new Error("Player profile was not created");
@@ -192,6 +196,8 @@ async function profile(env, user) {
     id: player.telegram_id,
     firstName: player.first_name,
     money: player.money,
+    avatar: player.avatar_data || null,
+    avatarUnlocked: Boolean(player.avatar_unlocked),
     xp: player.xp,
     level: player.level,
     title: player.title,
@@ -203,14 +209,14 @@ async function profile(env, user) {
 
 async function leaderboard(env, user) {
   const top = await env.DB.prepare(
-    `SELECT first_name AS firstName, money, xp, level, title,
+    `SELECT first_name AS firstName, avatar_data AS avatar, money, xp, level, title,
        CASE WHEN telegram_id = ? THEN 1 ELSE 0 END AS isMe
      FROM players
      ORDER BY money DESC, created_at ASC, telegram_id ASC
      LIMIT 20`
   ).bind(user.id).all();
   const me = await env.DB.prepare(
-    `SELECT first_name AS firstName, money, xp, level, title
+    `SELECT first_name AS firstName, avatar_data AS avatar, money, xp, level, title
      FROM players WHERE telegram_id = ?`
   ).bind(user.id).first();
   if (!me) throw new Error("Player profile was not created");
@@ -231,10 +237,210 @@ async function leaderboard(env, user) {
   };
 }
 
-async function readJson(request) {
-  const length = Number(request.headers.get("content-length") || 0);
-  if (length > 4096) throw new Error("Request is too large");
-  return request.json();
+async function readJson(request, maxBytes = 4096) {
+  const body = await request.text();
+  if (encoder.encode(body).byteLength > maxBytes) throw new Error("Request is too large");
+  return JSON.parse(body);
+}
+
+async function currentMarketEvent(env) {
+  const now = Date.now();
+  let event = await env.DB.prepare(
+    "SELECT brand, multiplier, expires_at FROM market_event WHERE id = 1"
+  ).first();
+  if (!event || event.expires_at <= now) {
+    const brand = MARKET_BRANDS[Math.floor(Math.random() * MARKET_BRANDS.length)];
+    const multiplier = [0.8, 0.85, 1.2, 1.25][Math.floor(Math.random() * 4)];
+    await env.DB.prepare(
+      `INSERT INTO market_event (id, brand, multiplier, expires_at)
+       VALUES (1, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         brand = excluded.brand,
+         multiplier = excluded.multiplier,
+         expires_at = excluded.expires_at
+       WHERE market_event.expires_at <= ?`
+    ).bind(brand, multiplier, now + 90_000, now).run();
+    event = await env.DB.prepare(
+      "SELECT brand, multiplier, expires_at FROM market_event WHERE id = 1"
+    ).first();
+  }
+  if (!event) throw new Error("Shared market event was not created");
+  return {
+    brand: event.brand,
+    multiplier: Number(event.multiplier),
+    expiresAt: Number(event.expires_at)
+  };
+}
+
+async function getPlayerMarket(env, user) {
+  const listings = await env.DB.prepare(
+    `SELECT l.listing_id AS listingId,
+       CASE WHEN l.seller_id = ? THEN l.local_item_id ELSE NULL END AS localItemId,
+       l.model_id AS modelId, l.condition, l.price, l.created_at AS createdAt,
+       p.first_name AS sellerName, p.avatar_data AS sellerAvatar,
+       CASE WHEN l.seller_id = ? THEN 1 ELSE 0 END AS isMine
+     FROM player_listings l
+     JOIN players p ON p.telegram_id = l.seller_id
+     WHERE l.status = 'open'
+     ORDER BY l.created_at DESC
+     LIMIT 60`
+  ).bind(user.id, user.id).all();
+  return { listings: listings.results };
+}
+
+async function publishPlayerListing(request, env, user) {
+  let body;
+  try {
+    body = await readJson(request);
+  } catch {
+    return error("Не получилось прочитать объявление.");
+  }
+  if (!body || !Number.isSafeInteger(body.localItemId) || body.localItemId < 1
+    || !Number.isSafeInteger(body.modelId) || body.modelId < 1 || body.modelId > 10000
+    || !Number.isSafeInteger(body.condition) || body.condition < 0 || body.condition > 4
+    || !Number.isSafeInteger(body.price) || body.price < 100 || body.price > 1000000000000) {
+    return error("Проверьте телефон, состояние и цену объявления.");
+  }
+  const createdAt = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO player_listings
+       (listing_id, seller_id, local_item_id, model_id, condition, price, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?)
+     ON CONFLICT (seller_id, local_item_id) DO UPDATE SET
+       model_id = excluded.model_id,
+       condition = excluded.condition,
+       price = excluded.price,
+       status = 'open',
+       created_at = excluded.created_at`
+  ).bind(
+    crypto.randomUUID(),
+    user.id,
+    body.localItemId,
+    body.modelId,
+    body.condition,
+    body.price,
+    createdAt
+  ).run();
+  const listing = await env.DB.prepare(
+    `SELECT listing_id AS listingId, local_item_id AS localItemId,
+       model_id AS modelId, condition, price, created_at AS createdAt
+     FROM player_listings
+     WHERE seller_id = ? AND local_item_id = ? AND status = 'open'`
+  ).bind(user.id, body.localItemId).first();
+  if (!listing) throw new Error("Published listing could not be read");
+  return json({ listing });
+}
+
+async function withdrawPlayerListing(request, env, user) {
+  let body;
+  try {
+    body = await readJson(request);
+  } catch {
+    return error("Не получилось прочитать запрос.");
+  }
+  if (typeof body?.listingId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.listingId)) {
+    return error("Не выбрано объявление.");
+  }
+  const result = await env.DB.prepare(
+    `UPDATE player_listings SET status = 'withdrawn'
+     WHERE listing_id = ? AND seller_id = ? AND status = 'open'`
+  ).bind(body.listingId, user.id).run();
+  if (!result.meta?.changes) return error("Объявление уже снято или вам не принадлежит.", 404);
+  return json({ ok: true });
+}
+
+async function getTradeRequests(env, user) {
+  const requests = await env.DB.prepare(
+    `SELECT r.request_id AS requestId, r.listing_id AS listingId,
+       r.offer_price AS offerPrice, r.message, r.status,
+       r.created_at AS createdAt, r.updated_at AS updatedAt,
+       l.model_id AS modelId, l.condition, l.price AS askingPrice,
+       seller.first_name AS sellerName, buyer.first_name AS buyerName,
+       CASE WHEN r.seller_id = ? THEN 1 ELSE 0 END AS isSeller
+     FROM trade_requests r
+     JOIN player_listings l ON l.listing_id = r.listing_id
+     JOIN players seller ON seller.telegram_id = r.seller_id
+     JOIN players buyer ON buyer.telegram_id = r.buyer_id
+     WHERE r.seller_id = ? OR r.buyer_id = ?
+     ORDER BY r.created_at DESC
+     LIMIT 100`
+  ).bind(user.id, user.id, user.id).all();
+  return { requests: requests.results };
+}
+
+async function createTradeRequest(request, env, user) {
+  let body;
+  try {
+    body = await readJson(request, 2048);
+  } catch {
+    return error("Не получилось прочитать предложение.");
+  }
+  if (typeof body?.listingId !== "string"
+    || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.listingId)
+    || !Number.isSafeInteger(body.offerPrice)
+    || body.offerPrice < 100
+    || body.offerPrice > 1000000000000
+    || (body.message !== undefined && typeof body.message !== "string")) {
+    return error("Проверьте объявление, цену и сообщение.");
+  }
+  const message = (body.message || "").trim();
+  if (message.length > 240) return error("Сообщение должно быть короче 240 символов.");
+  const listing = await env.DB.prepare(
+    `SELECT seller_id AS sellerId FROM player_listings
+     WHERE listing_id = ? AND status = 'open'`
+  ).bind(body.listingId).first();
+  if (!listing) return error("Это объявление уже недоступно.", 404);
+  if (listing.sellerId === user.id) return error("Нельзя отправить предложение самому себе.", 409);
+
+  const duplicate = await env.DB.prepare(
+    `SELECT request_id FROM trade_requests
+     WHERE listing_id = ? AND buyer_id = ? AND status = 'pending'`
+  ).bind(body.listingId, user.id).first();
+  if (duplicate) return error("Вы уже отправили предложение по этому объявлению.", 409);
+
+  const now = Date.now();
+  const requestId = crypto.randomUUID();
+  await env.DB.prepare(
+    `INSERT INTO trade_requests
+       (request_id, listing_id, seller_id, buyer_id, buyer_name, offer_price,
+        message, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+  ).bind(
+    requestId,
+    body.listingId,
+    listing.sellerId,
+    user.id,
+    user.firstName,
+    body.offerPrice,
+    message,
+    now,
+    now
+  ).run();
+  return json({ requestId, status: "pending" }, 201);
+}
+
+async function decideTradeRequest(request, env, user) {
+  let body;
+  try {
+    body = await readJson(request);
+  } catch {
+    return error("Не получилось прочитать ответ.");
+  }
+  if (typeof body?.requestId !== "string"
+    || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.requestId)
+    || !["accept", "decline"].includes(body.action)) {
+    return error("Выберите предложение и действие.");
+  }
+  const status = body.action === "accept" ? "accepted" : "declined";
+  const result = await env.DB.prepare(
+    `UPDATE trade_requests
+     SET status = ?, updated_at = ?
+     WHERE request_id = ? AND seller_id = ? AND status = 'pending'`
+  ).bind(status, Date.now(), body.requestId, user.id).run();
+  if (!result.meta?.changes) {
+    return error("Предложение уже обработано или адресовано другому продавцу.", 409);
+  }
+  return json({ requestId: body.requestId, status });
 }
 
 async function createInvoice(request, env, user) {
@@ -294,6 +500,63 @@ async function handleApi(request, env, url) {
   if (url.pathname === "/api/shop" && request.method === "GET") {
     return json({ products: Object.values(PRODUCTS) });
   }
+  if (url.pathname === "/api/market-event" && request.method === "GET") {
+    return json(await currentMarketEvent(env));
+  }
+  if (url.pathname === "/api/player-market" && request.method === "GET") {
+    return json(await getPlayerMarket(env, user));
+  }
+  if (url.pathname === "/api/player-market/listings" && request.method === "POST") {
+    return publishPlayerListing(request, env, user);
+  }
+  if (url.pathname === "/api/player-market/listings/withdraw" && request.method === "POST") {
+    return withdrawPlayerListing(request, env, user);
+  }
+  if (url.pathname === "/api/player-market/requests" && request.method === "GET") {
+    return json(await getTradeRequests(env, user));
+  }
+  if (url.pathname === "/api/player-market/requests" && request.method === "POST") {
+    return createTradeRequest(request, env, user);
+  }
+  if (url.pathname === "/api/player-market/requests/decision" && request.method === "POST") {
+    return decideTradeRequest(request, env, user);
+  }
+  if (url.pathname === "/api/avatar" && request.method === "POST") {
+    let body;
+    try {
+      body = await readJson(request, 24_000);
+    } catch {
+      return error("Не получилось прочитать изображение.");
+    }
+    const match = typeof body?.avatar === "string"
+      ? /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(body.avatar)
+      : null;
+    if (!match || body.avatar.length > 22_000) {
+      return error("Загрузите изображение в формате JPG.");
+    }
+    let image;
+    try {
+      image = atob(match[1]);
+    } catch {
+      return error("Изображение повреждено.");
+    }
+    if (image.length > 16_000
+      || image.charCodeAt(0) !== 0xff
+      || image.charCodeAt(1) !== 0xd8
+      || image.charCodeAt(2) !== 0xff) {
+      return error("Изображение слишком большое или не является JPG.");
+    }
+    const result = await env.DB.prepare(
+      `UPDATE players
+       SET avatar_data = ?,
+           money = CASE WHEN avatar_unlocked = 0 THEN money - 100000 ELSE money END,
+           avatar_unlocked = 1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE telegram_id = ? AND (avatar_unlocked = 1 OR money >= 100000)`
+    ).bind(body.avatar, user.id).run();
+    if (!result.meta?.changes) return error("Для первой загрузки аватара нужно 100 000 ₽.");
+    return json(await profile(env, user));
+  }
   if (url.pathname === "/api/sync" && request.method === "POST") {
     let body;
     try {
@@ -336,6 +599,7 @@ function userFromTelegram(from) {
 }
 
 async function sendWelcomeMessage(chatId, from, env, origin) {
+  await upsertPlayer(env, userFromTelegram(from), 0);
   const firstName = typeof from.first_name === "string"
     ? from.first_name.replace(/[\r\n]+/g, " ").slice(0, 64)
     : "игрок";

@@ -18,6 +18,25 @@ function signedInitData(user, authDate, additional = {}) {
   return new URLSearchParams({ ...values, hash }).toString();
 }
 
+function registrationDb() {
+  const calls = [];
+  return {
+    calls,
+    prepare(sql) {
+      return {
+        bind(...values) {
+          this.values = values;
+          return this;
+        },
+        async run() {
+          calls.push({ sql, values: this.values });
+          return {};
+        }
+      };
+    }
+  };
+}
+
 test("accepts Telegram initData with a valid signature", async () => {
   const now = 1_800_000_000_000;
   const initData = signedInitData(
@@ -174,6 +193,247 @@ test("syncs the validated game balance to the authenticated player", async () =>
   assert.equal((await response.json()).money, 72500);
 });
 
+test("returns one shared market event from D1", async () => {
+  let event = null;
+  const db = {
+    prepare(sql) {
+      let values = [];
+      return {
+        bind(...args) { values = args; return this; },
+        async run() {
+          if (sql.includes("INSERT INTO market_event")) {
+            event = { brand: values[0], multiplier: values[1], expires_at: values[2] };
+          }
+          return {};
+        },
+        async first() {
+          return sql.includes("FROM market_event") ? event : null;
+        }
+      };
+    }
+  };
+  const initData = signedInitData(
+    { id: 12345, first_name: "Player" },
+    Math.floor(Date.now() / 1000)
+  );
+  const response = await worker.fetch(new Request("https://asito.example/api/market-event", {
+    headers: { authorization: `tma ${initData}` }
+  }), { BOT_TOKEN, DB: db });
+
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.brand, event.brand);
+  assert.equal(data.multiplier, event.multiplier);
+  assert.equal(data.expiresAt, event.expires_at);
+});
+
+test("charges once for a valid first avatar upload and returns the saved profile", async () => {
+  const avatarBytes = Buffer.alloc(120, 0);
+  avatarBytes.set([0xff, 0xd8, 0xff]);
+  const avatar = `data:image/jpeg;base64,${avatarBytes.toString("base64")}`;
+  let updateValues;
+  const player = {
+    telegram_id: "12345",
+    first_name: "Player",
+    money: 150000,
+    xp: 240,
+    level: 3,
+    title: "Барыга",
+    avatar_data: avatar,
+    avatar_unlocked: 1
+  };
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...values) {
+          if (sql.includes("SET avatar_data")) updateValues = values;
+          return this;
+        },
+        async run() {
+          return sql.includes("SET avatar_data") ? { meta: { changes: 1 } } : {};
+        },
+        async first() {
+          if (sql.includes("AS rank")) return { rank: 1 };
+          if (sql.includes("COUNT(*) AS count")) return { count: 1 };
+          return sql.includes("avatar_data") ? player : null;
+        },
+        async all() { return { results: [] }; }
+      };
+    }
+  };
+  const initData = signedInitData(
+    { id: 12345, first_name: "Player" },
+    Math.floor(Date.now() / 1000)
+  );
+  const response = await worker.fetch(new Request("https://asito.example/api/avatar", {
+    method: "POST",
+    headers: {
+      authorization: `tma ${initData}`,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({ avatar })
+  }), { BOT_TOKEN, DB: db });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(updateValues, [avatar, "12345"]);
+  const data = await response.json();
+  assert.equal(data.money, 150000);
+  assert.equal(data.avatar, avatar);
+  assert.equal(data.avatarUnlocked, true);
+});
+
+test("publishes an owned local listing without exposing Telegram identifiers", async () => {
+  let inserted;
+  const listing = {
+    listingId: "listing-1",
+    localItemId: 7,
+    modelId: 12,
+    condition: 2,
+    price: 25000,
+    createdAt: Date.now()
+  };
+  const db = {
+    prepare(sql) {
+      let values = [];
+      return {
+        bind(...args) { values = args; return this; },
+        async run() {
+          if (sql.includes("INSERT INTO player_listings")) inserted = values;
+          return {};
+        },
+        async first() {
+          return sql.includes("FROM player_listings") ? listing : null;
+        }
+      };
+    }
+  };
+  const initData = signedInitData(
+    { id: 12345, first_name: "Player", username: "private_username" },
+    Math.floor(Date.now() / 1000)
+  );
+  const response = await worker.fetch(new Request("https://asito.example/api/player-market/listings", {
+    method: "POST",
+    headers: {
+      authorization: `tma ${initData}`,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({ localItemId: 7, modelId: 12, condition: 2, price: 25000 })
+  }), { BOT_TOKEN, DB: db });
+
+  assert.equal(response.status, 200);
+  assert.equal(inserted[1], "12345");
+  assert.equal(inserted[2], 7);
+  const data = await response.json();
+  assert.deepEqual(data.listing, listing);
+  assert.equal("sellerId" in data.listing, false);
+  assert.equal("username" in data.listing, false);
+});
+
+test("creates a purchase request using the authenticated player's name", async () => {
+  let inserted;
+  const db = {
+    prepare(sql) {
+      let values = [];
+      return {
+        bind(...args) { values = args; return this; },
+        async run() {
+          if (sql.includes("INSERT INTO trade_requests")) inserted = values;
+          return {};
+        },
+        async first() {
+          if (sql.includes("FROM player_listings")) return { sellerId: "67890" };
+          return null;
+        }
+      };
+    }
+  };
+  const initData = signedInitData(
+    { id: 12345, first_name: "Buyer", username: "private_username" },
+    Math.floor(Date.now() / 1000)
+  );
+  const response = await worker.fetch(new Request("https://asito.example/api/player-market/requests", {
+    method: "POST",
+    headers: {
+      authorization: `tma ${initData}`,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({ listingId: "listing-1", offerPrice: 22000, message: "Могу забрать сегодня" })
+  }), { BOT_TOKEN, DB: db });
+
+  assert.equal(response.status, 201);
+  assert.equal(inserted[2], "67890");
+  assert.equal(inserted[3], "12345");
+  assert.equal(inserted[4], "Buyer");
+  assert.equal(inserted[5], 22000);
+  assert.equal(inserted[6], "Могу забрать сегодня");
+  const data = await response.json();
+  assert.equal(data.status, "pending");
+  assert.equal("buyerId" in data, false);
+});
+
+test("prevents a player from requesting their own listing", async () => {
+  let inserted = false;
+  const db = {
+    prepare(sql) {
+      return {
+        bind() { return this; },
+        async run() {
+          if (sql.includes("INSERT INTO trade_requests")) inserted = true;
+          return {};
+        },
+        async first() {
+          return sql.includes("FROM player_listings") ? { sellerId: "12345" } : null;
+        }
+      };
+    }
+  };
+  const initData = signedInitData({ id: 12345, first_name: "Player" }, Math.floor(Date.now() / 1000));
+  const response = await worker.fetch(new Request("https://asito.example/api/player-market/requests", {
+    method: "POST",
+    headers: {
+      authorization: `tma ${initData}`,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({ listingId: "listing-1", offerPrice: 22000 })
+  }), { BOT_TOKEN, DB: db });
+
+  assert.equal(response.status, 409);
+  assert.equal(inserted, false);
+});
+
+test("lets only the seller decide a pending request", async () => {
+  let updateValues;
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...values) {
+          if (sql.includes("UPDATE trade_requests")) updateValues = values;
+          return this;
+        },
+        async run() {
+          return sql.includes("UPDATE trade_requests") ? { meta: { changes: 1 } } : {};
+        }
+      };
+    }
+  };
+  const initData = signedInitData({ id: 67890, first_name: "Seller" }, Math.floor(Date.now() / 1000));
+  const response = await worker.fetch(new Request("https://asito.example/api/player-market/requests/decision", {
+    method: "POST",
+    headers: {
+      authorization: `tma ${initData}`,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({ requestId: "request-1", action: "accept" })
+  }), { BOT_TOKEN, DB: db });
+
+  assert.equal(response.status, 200);
+  assert.equal(updateValues[0], "accepted");
+  assert.equal(typeof updateValues[1], "number");
+  assert.equal(updateValues[2], "request-1");
+  assert.equal(updateValues[3], "67890");
+  assert.deepEqual(await response.json(), { requestId: "request-1", status: "accepted" });
+});
+
 test("rejects Telegram webhook updates without the webhook secret", async () => {
   const response = await worker.fetch(
     new Request("https://asito.example/telegram/webhook", { method: "POST", body: "{}" }),
@@ -184,6 +444,7 @@ test("rejects Telegram webhook updates without the webhook secret", async () => 
 
 test("sends a lively welcome with a Mini App button and Telegram section buttons for /start", async (t) => {
   const telegramRequests = [];
+  const db = registrationDb();
   t.mock.method(globalThis, "fetch", async (url, options) => {
     telegramRequests.push({ url, body: JSON.parse(options.body) });
     return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
@@ -204,10 +465,14 @@ test("sends a lively welcome with a Mini App button and Telegram section buttons
     })
   }), {
     BOT_TOKEN: "test-token",
+    DB: db,
     TELEGRAM_WEBHOOK_SECRET: "webhook-secret"
   });
 
   assert.equal(response.status, 200);
+  assert.equal(db.calls.length, 1);
+  assert.match(db.calls[0].sql, /INSERT INTO players/);
+  assert.equal(db.calls[0].values[0], "12345");
   assert.deepEqual(telegramRequests.map(({ url }) => url.split("/").pop()), [
     "setChatMenuButton",
     "sendMessage"
@@ -236,6 +501,7 @@ test("sends a lively welcome with a Mini App button and Telegram section buttons
 
 test("sends the welcome message if updating the Telegram chat menu button fails", async (t) => {
   const telegramMethods = [];
+  const db = registrationDb();
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const method = url.split("/").pop();
     telegramMethods.push(method);
@@ -261,6 +527,7 @@ test("sends the welcome message if updating the Telegram chat menu button fails"
     })
   }), {
     BOT_TOKEN: "test-token",
+    DB: db,
     TELEGRAM_WEBHOOK_SECRET: "webhook-secret"
   });
 
